@@ -13,10 +13,13 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -71,19 +74,24 @@ public class EcuDatabase {
         for (EcuInfo ecuInfo : ecuInfos) {
             for (EcuIdent ecuIdent : ecuInfo.ecuIdents) {
                 if (ecuIdent.supplier_code.equals(supplier) && ecuIdent.soft_version.equals(soft_version)) {
-                    if (ecuIdent.version.equals(version) && diag_version == Integer.parseInt(ecuIdent.diagnostic_version, 10)) {
+                    if (ecuIdent.version.equals(version) && sameDiagVersion(ecuIdent.diagnostic_version, diag_version)) {
                         ecuInfo.exact_match = true;
                         return ecuInfo;
                     }
+                    // The first candidate is kept too, even when it is the only one
                     if (closestEcuIdent == null) {
                         closestEcuIdent = ecuIdent;
+                        keptEcuInfo = ecuInfo;
                         continue;
                     }
-                    int intVersion = Integer.parseInt(version, 16);
-                    int currentDiff = Math.abs(
-                            Integer.parseInt(ecuIdent.version, 16) - intVersion);
-                    int oldDiff = Math.abs(Integer.parseInt(
-                            closestEcuIdent.version, 16) - intVersion);
+                    int intVersion, currentDiff, oldDiff;
+                    try {
+                        intVersion = Integer.parseInt(version, 16);
+                        currentDiff = Math.abs(Integer.parseInt(ecuIdent.version, 16) - intVersion);
+                        oldDiff = Math.abs(Integer.parseInt(closestEcuIdent.version, 16) - intVersion);
+                    } catch (NumberFormatException e) {
+                        continue;
+                    }
                     if (currentDiff < oldDiff) {
                         closestEcuIdent = ecuIdent;
                         keptEcuInfo = ecuInfo;
@@ -97,24 +105,112 @@ public class EcuDatabase {
     }
 
     public ArrayList<EcuInfo> identifyNewEcu(EcuIdentifierNew ecuIdentifer) {
-        ArrayList<EcuInfo> ecuInfos = m_ecuInfo.get(ecuIdentifer.addr);
-        ArrayList<EcuInfo> keptEcus = new ArrayList<>();
-        for (EcuInfo ecuInfo : ecuInfos) {
-            for (EcuIdent ecuIdent : ecuInfo.ecuIdents) {
-                if (ecuIdent.supplier_code.equals(ecuIdentifer.supplier) &&
-                        ecuIdent.version.equals(ecuIdentifer.version)) {
-                    ecuInfo.exact_match = false;
-                    keptEcus.add(ecuInfo);
-                    if (ecuIdent.soft_version.equals(ecuIdentifer.soft_version)) {
-                        ecuInfo.exact_match = true;
-                        keptEcus.clear();
-                        keptEcus.add(ecuInfo);
-                        return keptEcus;
+        return identifyNewEcu(ecuIdentifer, m_ecuInfo);
+    }
+
+    /**
+     * Same rules as ddt4all. An exact match needs the diagnostic version, the supplier, the soft
+     * and the version: the files at the scanned address come first, then the other ones (some
+     * ECUs answer at another address than their file says). Without one, the files at the
+     * scanned address that only differ by their version are kept. The exact casing is tried
+     * first, then any casing ("LEAR" / "lear").
+     */
+    static ArrayList<EcuInfo> identifyNewEcu(EcuIdentifierNew ecuIdentifer, Map<Integer, ArrayList<EcuInfo>> ecuInfos) {
+        ArrayList<EcuInfo> approximate = new ArrayList<>();
+        if (!ecuIdentifer.isFullyFilled())
+            return approximate;
+
+        int diag_version;
+        try {
+            diag_version = Integer.parseInt(ecuIdentifer.diag_version, 16);
+        } catch (NumberFormatException e) {
+            return approximate;
+        }
+        String supplier = strip(decodeIdent(ecuIdentifer.supplier), false);
+        String soft_version = strip(decodeIdent(ecuIdentifer.soft_version), true);
+        String version = strip(decodeIdent(ecuIdentifer.version), true);
+
+        ArrayList<EcuInfo> sameAddress = ecuInfos.get(ecuIdentifer.addr);
+        ArrayList<EcuInfo> otherAddresses = new ArrayList<>();
+        for (Map.Entry<Integer, ArrayList<EcuInfo>> entry : ecuInfos.entrySet()) {
+            if (entry.getKey() != ecuIdentifer.addr)
+                otherAddresses.addAll(entry.getValue());
+        }
+
+        for (boolean ignoreCase : new boolean[]{false, true}) {
+            String s = fold(supplier, ignoreCase), so = fold(soft_version, ignoreCase), v = fold(version, ignoreCase);
+            boolean collectApproximate = approximate.isEmpty();
+            for (ArrayList<EcuInfo> candidates : Arrays.asList(sameAddress, otherAddresses)) {
+                if (candidates == null)
+                    continue;
+                ArrayList<EcuInfo> exact = new ArrayList<>();
+                for (EcuInfo ecuInfo : candidates) {
+                    if (!ecuInfo.protocol.toUpperCase().contains("CAN"))
+                        continue;
+                    for (EcuIdent ecuIdent : ecuInfo.ecuIdents) {
+                        if (!sameDiagVersion(ecuIdent.diagnostic_version, diag_version))
+                            continue;
+                        String dbSupplier = fold(strip(ecuIdent.supplier_code, false), ignoreCase);
+                        String dbSoft = fold(strip(ecuIdent.soft_version, true), ignoreCase);
+                        String dbVersion = fold(strip(ecuIdent.version, true), ignoreCase);
+                        // The database can hold only the beginning of what the ECU answers
+                        if (s.startsWith(dbSupplier) && so.startsWith(dbSoft) && v.startsWith(dbVersion)) {
+                            if (!exact.contains(ecuInfo))
+                                exact.add(ecuInfo);
+                        } else if (collectApproximate && candidates == sameAddress
+                                && strip(s, true).equals(strip(dbSupplier, true)) && so.equals(dbSoft)
+                                && !approximate.contains(ecuInfo)) {
+                            approximate.add(ecuInfo);
+                        }
                     }
+                }
+                if (!exact.isEmpty()) {
+                    for (EcuInfo ecuInfo : exact)
+                        ecuInfo.exact_match = true;
+                    return exact;
                 }
             }
         }
-        return keptEcus;
+        for (EcuInfo ecuInfo : approximate)
+            ecuInfo.exact_match = false;
+        return approximate;
+    }
+
+    private static String fold(String text, boolean ignoreCase) {
+        return ignoreCase ? text.toLowerCase(Locale.ROOT) : text;
+    }
+
+    // Decimal in the database, sometimes with leading zeros
+    private static boolean sameDiagVersion(String dbDiagVersion, int diag_version) {
+        try {
+            return Integer.parseInt(dbDiagVersion.trim(), 10) == diag_version;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Text of an identification field received as hexadecimal, one character per byte
+     * as in the database (some suppliers contain DE or FF bytes).
+     */
+    public static String decodeIdent(String hex) {
+        int length = hex.length() - hex.length() % 2;
+        return new String(Ecu.hexStringToByteArray(hex.substring(0, length)), StandardCharsets.ISO_8859_1);
+    }
+
+    // Remove the surrounding blanks and, if asked, the 00 / FF padding at the end
+    private static String strip(String text, boolean padding) {
+        int start = 0, end = text.length();
+        while (end > start && (isBlank(text.charAt(end - 1))
+                || (padding && (text.charAt(end - 1) == 0 || text.charAt(end - 1) == 0xFF))))
+            --end;
+        while (start < end && isBlank(text.charAt(start)))
+            ++start;
+        return text.substring(start, end);
+    }
+
+    private static boolean isBlank(char c) {
+        return Character.isWhitespace(c) || c == 0xA0;
     }
 
     public ArrayList<String> getEcuByFunctionsAndType(String type) {
@@ -219,7 +315,7 @@ public class EcuDatabase {
                 for (Map.Entry<String, String> s : p.getValue().snat_ext.entrySet()) {
                     Integer snat_ext_key = Integer.parseInt(s.getKey().trim(), 16);
                     String snat_ext_name = s.getValue().trim();
-                    RXADDRMAP.put(snat_ext_key, snat_ext_name);
+                    RXADDRMAP_EXT.put(snat_ext_key, snat_ext_name);
                 }
             }
         }
@@ -527,11 +623,11 @@ public class EcuDatabase {
         return m_zipFileSystem;
     }
 
-    public class EcuIdent {
+    public static class EcuIdent {
         public String supplier_code, soft_version, version, diagnostic_version;
     }
 
-    public class EcuInfo {
+    public static class EcuInfo {
         public Set<String> projects;
         public String href;
         public String ecuName, protocol;
@@ -546,7 +642,8 @@ public class EcuDatabase {
         }
     }
 
-    public class EcuIdentifierNew {
+    public static class EcuIdentifierNew {
+        // Hexadecimal data as received: 22F18A, 22F195, 22F194 and 22F1A0
         public String supplier, version, soft_version, diag_version;
         public int addr;
 

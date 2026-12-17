@@ -320,7 +320,7 @@ public class MainActivity extends AppCompatActivity {
         mUsbSerialNumber = defaultPrefs.getString(PREF_DEVICE_USBSERIAL, "");
 
         mEcuDatabase = new EcuDatabase();
-        mEcuIdentifierNew = mEcuDatabase.new EcuIdentifierNew();
+        mEcuIdentifierNew = new EcuDatabase.EcuIdentifierNew();
 
         if (!askStorageReadPermission()) {
             mLogView.append("You need external storage permission to read database\n");
@@ -1042,7 +1042,7 @@ public class MainActivity extends AppCompatActivity {
             stopProgressDialog();
 
             // Search best ECU file
-            String supplier = new String(Ecu.hexStringToByteArray(ecuResponse.substring(16, 22)));
+            String supplier = EcuDatabase.decodeIdent(ecuResponse.substring(16, 22));
             String soft_version = ecuResponse.substring(32, 36);
             String version = ecuResponse.substring(36, 40);
             String diag_version_string = ecuResponse.substring(14, 16);
@@ -1092,22 +1092,23 @@ public class MainActivity extends AppCompatActivity {
             }
             if (ecuResponse.startsWith("62F18A")) {
                 mEcuIdentifierNew.supplier = ecuResponse.substring(6);
-                mViewSupplier.setText(mEcuIdentifierNew.supplier);
+                mViewSupplier.setText(EcuDatabase.decodeIdent(mEcuIdentifierNew.supplier).trim());
             }
             if (ecuResponse.startsWith("62F194")) {
-                mEcuIdentifierNew.version = ecuResponse.substring(6);
-                mViewSoft.setText(mEcuIdentifierNew.version);
+                mEcuIdentifierNew.soft_version = ecuResponse.substring(6);
+                mViewSoft.setText(EcuDatabase.decodeIdent(mEcuIdentifierNew.soft_version).trim());
             }
             if (ecuResponse.startsWith("62F195")) {
-                mEcuIdentifierNew.soft_version = ecuResponse.substring(6);
-                mViewVersion.setText(mEcuIdentifierNew.soft_version);
+                mEcuIdentifierNew.version = ecuResponse.substring(6);
+                mViewVersion.setText(EcuDatabase.decodeIdent(mEcuIdentifierNew.version).trim());
             }
         }
 
         // If we get all ECU info, search in DB
         if (mEcuIdentifierNew.isFullyFilled()) {
-            mEcuIdentifierNew.reInit(-1);
             ArrayList<EcuDatabase.EcuInfo> ecuInfos = mEcuDatabase.identifyNewEcu(mEcuIdentifierNew);
+            // Only once the search is done: this clears the identification
+            mEcuIdentifierNew.reInit(-1);
             ArrayList<String> ecuNames = new ArrayList<>();
             boolean isExact = false;
             for (EcuDatabase.EcuInfo ecuInfo : ecuInfos) {
