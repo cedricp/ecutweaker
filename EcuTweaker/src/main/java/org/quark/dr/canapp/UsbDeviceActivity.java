@@ -45,6 +45,8 @@ import android.widget.ArrayAdapter;
 import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+
+import androidx.core.content.ContextCompat;
 import android.widget.TwoLineListItem;
 
 import androidx.annotation.NonNull;
@@ -215,7 +217,9 @@ public class UsbDeviceActivity extends Activity {
                 mUsbManager.requestPermission(port.getDriver().getDevice(), mPermissionIntent);
             }
         });
-        getApplicationContext().registerReceiver(mReceiver, new IntentFilter(ACTION_USB_PERMISSION), Context.RECEIVER_NOT_EXPORTED);
+        // ContextCompat: Context.RECEIVER_NOT_EXPORTED does not exist before Android 8
+        ContextCompat.registerReceiver(getApplicationContext(), mReceiver,
+                new IntentFilter(ACTION_USB_PERMISSION), ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @Override
